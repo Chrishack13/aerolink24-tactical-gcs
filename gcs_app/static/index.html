@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AeroLink-24 // Tactical Fixed-Wing GCS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP TACTICAL MISSION BAR -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark">AL24</span>
+        <div>
+          <div class="brand-title">AEROLINK-24</div>
+          <div class="brand-sub">FIXED-WING TACTICAL GCS</div>
+        </div>
+      </div>
+      <div class="tb-divider"></div>
+      <div class="tb-stat">
+        <span class="tb-label">PLATFORM</span>
+        <span class="tb-val">STM32F446 // FX-01</span>
+      </div>
+      <div class="tb-stat">
+        <span class="tb-label">UTC TIME</span>
+        <span class="tb-val mono" id="utcClock">--:--:--</span>
+      </div>
+      <div class="rf-badge offline" id="rfLinkBadge">
+        <span class="dot"></span>
+        <span id="rfLinkText">NO RF LINK</span>
+        <div class="eq-bars" id="eqBars">
+          <i></i><i></i><i></i><i></i><i></i>
+        </div>
+      </div>
+      <div class="mode-badge disarmed" id="flightModeBadge">DISARMED</div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="tb-metric">
+        <span class="tb-label">THROUGHPUT</span>
+        <span class="tb-val mono accent-cyan" id="topThroughput">0 B/s</span>
+      </div>
+      <div class="tb-metric">
+        <span class="tb-label">RTT LATENCY</span>
+        <span class="tb-val mono accent-emerald" id="topRtt">-- ms</span>
+      </div>
+      <div class="tb-metric">
+        <span class="tb-label">GCS / FC LQI</span>
+        <span class="tb-val mono" id="topLqi">0% / 0%</span>
+      </div>
+      <div class="tb-divider"></div>
+      <div class="serial-controls">
+        <select id="portSelect" title="ESP32-S3 COM Port"></select>
+        <button class="btn btn-sm" id="btnRefreshPorts" title="Refresh Ports">↻</button>
+        <button class="btn btn-sm btn-emerald" id="btnConnect">CONNECT</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN 3-COLUMN TACTICAL COMMAND DECK -->
+  <main class="deck">
+    <!-- ==================== LEFT COLUMN: PFD + PILOT CONTROLS ==================== -->
+    <section class="col col-left">
+      <!-- Primary Flight Display / Digital Artificial Horizon -->
+      <div class="panel panel-pfd">
+        <div class="panel-hdr">
+          <span class="panel-title">PRIMARY FLIGHT DISPLAY // ARTIFICIAL HORIZON</span>
+          <span class="chip chip-amber" id="sensorSourceChip">SIM SENSORS</span>
+        </div>
+        <div class="pfd-wrap">
+          <canvas id="pfdCanvas"></canvas>
+        </div>
+        <div class="pfd-strip">
+          <div><span>ROLL</span><strong class="mono" id="valRoll">0.0°</strong></div>
+          <div><span>PITCH</span><strong class="mono" id="valPitch">0.0°</strong></div>
+          <div><span>HDG</span><strong class="mono" id="valYaw">000°</strong></div>
+          <div><span>IAS</span><strong class="mono accent-cyan" id="valIas">0.0 m/s</strong></div>
+          <div><span>ALT</span><strong class="mono accent-emerald" id="valAlt">0.0 m</strong></div>
+          <div><span>VARIO</span><strong class="mono" id="valVario">0.0 m/s</strong></div>
+        </div>
+      </div>
+
+      <!-- Pilot Flight Controls (Live over RF to STM32) -->
+      <div class="panel panel-controls">
+        <div class="panel-hdr">
+          <span class="panel-title">PILOT FLIGHT CONSOLE // LIVE RF UPLINK</span>
+          <label class="toggle-inline">
+            <input type="checkbox" id="chkSpring" checked />
+            <span>SPRING STICK</span>
+          </label>
+        </div>
+
+        <!-- Arm & Mode Row -->
+        <div class="ctrl-top-row">
+          <button class="btn btn-arm" id="btnArm">ARM AIRCRAFT</button>
+          <div class="mode-group">
+            <button class="btn btn-mode" data-mode="1">MAN</button>
+            <button class="btn btn-mode" data-mode="2">STAB</button>
+            <button class="btn btn-mode" data-mode="3">FBW</button>
+            <button class="btn btn-mode" data-mode="4">RTH</button>
+          </div>
+        </div>
+
+        <!-- Throttle + 2-Axis Virtual Joystick + Flaps -->
+        <div class="stick-deck">
+          <!-- Vertical Throttle Lever -->
+          <div class="throttle-col">
+            <div class="axis-lbl">THR <span class="mono" id="cmdThrLbl">0%</span></div>
+            <div class="throttle-track">
+              <input type="range" id="throttleSlider" min="0" max="1000" value="0" orient="vertical" />
+            </div>
+            <button class="btn btn-xs" id="btnThrCut">CUT</button>
+          </div>
+
+          <!-- 2-Axis Roll/Pitch Virtual Joystick -->
+          <div class="joy-col">
+            <div class="axis-lbl">
+              ROLL <span class="mono" id="cmdRollLbl">0</span> · PITCH <span class="mono" id="cmdPitchLbl">0</span>
+            </div>
+            <div class="joystick-pad" id="joystickPad">
+              <div class="joy-cross-h"></div>
+              <div class="joy-cross-v"></div>
+              <div class="joy-ring"></div>
+              <div class="joy-echo-dot" id="joyEchoDot" title="STM32 Echoed Roll/Pitch"></div>
+              <div class="joy-knob" id="joystickKnob"></div>
+            </div>
+            <div class="kb-hint">Drag stick or keys: <b>W/A/S/D</b> Pitch/Roll · <b>Q/E</b> Yaw · <b>↑/↓</b> Thr</div>
+          </div>
+
+          <!-- Flaps & Quick Actions -->
+          <div class="flaps-col">
+            <div class="axis-lbl">FLAPS <span class="mono" id="cmdFlapLbl">0%</span></div>
+            <div class="flap-btns">
+              <button class="btn btn-xs flap-btn active" data-flap="0">UP 0%</button>
+              <button class="btn btn-xs flap-btn" data-flap="250">25%</button>
+              <button class="btn btn-xs flap-btn" data-flap="500">50%</button>
+              <button class="btn btn-xs flap-btn" data-flap="1000">FULL</button>
+            </div>
+            <div class="quick-acts">
+              <button class="btn btn-xs btn-cyan" id="btnCenter">CENTER</button>
+              <button class="btn btn-xs btn-amber" id="btnSweep">SWEEP</button>
+              <button class="btn btn-xs" id="btnPing">PING</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Rudder Slider -->
+        <div class="yaw-row">
+          <span class="axis-lbl">RUDDER (YAW)</span>
+          <input type="range" id="yawSlider" min="-1000" max="1000" value="0" />
+          <span class="mono yaw-val" id="cmdYawLbl">0</span>
+        </div>
+
+        <!-- Closed-Loop STM32 Applied Surface Echo -->
+        <div class="echo-grid">
+          <div class="echo-item"><span>FC ROLL</span><strong class="mono" id="echoR">0</strong></div>
+          <div class="echo-item"><span>FC PITCH</span><strong class="mono" id="echoP">0</strong></div>
+          <div class="echo-item"><span>FC YAW</span><strong class="mono" id="echoY">0</strong></div>
+          <div class="echo-item"><span>FC THR</span><strong class="mono" id="echoT">0</strong></div>
+          <div class="echo-item"><span>FC FLAP</span><strong class="mono" id="echoF">0</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CENTER COLUMN: 3D UAV VIEW + TACTICAL MAP ==================== -->
+    <section class="col col-center">
+      <!-- 3D Fixed-Wing Attitude & Airframe Viewport -->
+      <div class="panel panel-3d">
+        <div class="panel-hdr">
+          <span class="panel-title">3D AIRFRAME ATTITUDE // FIXED-WING DIGITAL TWIN</span>
+          <div class="btn-group">
+            <button class="btn btn-xs active" id="btnViewSolid">3D VIEW</button>
+            <button class="btn btn-xs" id="btnViewXray">X-RAY</button>
+            <button class="btn btn-xs" id="btnResetCam">RESET CAM</button>
+          </div>
+        </div>
+        <div class="viewport-3d" id="viewport3d">
+          <div class="hud-3d-tl">
+            <div class="hud-tag">AIRFRAME INTEGRITY <span class="accent-emerald" id="hudAirframe">NOMINAL</span></div>
+            <div class="hud-tag">CONTROL SURFACES <span class="accent-cyan" id="hudSurfaces">ACTIVE</span></div>
+            <div class="hud-tag">STM32 LOOP <span class="mono" id="hudLoopHz">0 Hz</span></div>
+          </div>
+          <div class="hud-3d-bl mono" id="hud3dAngles">
+            R: +0.0° | P: +0.0° | Y: 000.0°
+          </div>
+          <div class="hud-3d-br">Drag to orbit · Scroll to zoom</div>
+        </div>
+      </div>
+
+      <!-- Tactical Moving Map -->
+      <div class="panel panel-map">
+        <div class="panel-hdr">
+          <span class="panel-title">TACTICAL MOVING MAP // GPS TRACKING</span>
+          <div class="btn-group">
+            <span class="chip chip-cyan mono" id="gpsSourceChip">DR SIM</span>
+            <button class="btn btn-xs active" id="btnFollow">FOLLOW</button>
+            <button class="btn btn-xs" id="btnMapLayer">SATELLITE</button>
+            <button class="btn btn-xs" id="btnResetHome">HOME</button>
+            <button class="btn btn-xs" id="btnClearTrail">CLEAR</button>
+          </div>
+        </div>
+        <div class="map-wrap">
+          <div id="tacticalMap"></div>
+          <div class="map-overlay-bar mono">
+            <span>LAT <b id="mapLat">37.98381</b></span>
+            <span>LON <b id="mapLon">23.72754</b></span>
+            <span>GS <b id="mapGs">0.0 m/s</b></span>
+            <span>SATS <b id="mapSats">0</b></span>
+            <span>WPT <b id="mapWptCount">0</b></span>
+            <span class="map-tip">Click map to drop waypoint</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== RIGHT COLUMN: THROUGHPUT + RF + POWER + LOGS ==================== -->
+    <section class="col col-right">
+      <!-- Live Throughput & Link Quality Chart -->
+      <div class="panel panel-graph">
+        <div class="panel-hdr">
+          <span class="panel-title">TELEMETRY BANDWIDTH &amp; LQI</span>
+          <span class="mono small accent-cyan" id="bwSummary">0 / 0 Hz</span>
+        </div>
+        <div class="bw-stats">
+          <div class="bw-box">
+            <span>UPLINK</span>
+            <strong class="mono accent-emerald" id="upBps">0 B/s</strong>
+            <small class="mono" id="upHz">0.0 Hz</small>
+          </div>
+          <div class="bw-box">
+            <span>DOWNLINK</span>
+            <strong class="mono accent-cyan" id="downBps">0 B/s</strong>
+            <small class="mono" id="downHz">0.0 Hz</small>
+          </div>
+          <div class="bw-box">
+            <span>RTT AVG</span>
+            <strong class="mono accent-amber" id="rttMs">-- ms</strong>
+            <small class="mono" id="crcErrLbl">CRC ERR: 0</small>
+          </div>
+        </div>
+        <canvas id="bwChart" height="96"></canvas>
+      </div>
+
+      <!-- RF Link Security & Spectrum -->
+      <div class="panel panel-rf">
+        <div class="panel-hdr">
+          <span class="panel-title">RF LINK CONTROL // nRF24L01+ PA+LNA</span>
+          <span class="mono small" id="rfChInfo">CH 76 · 2476 MHz</span>
+        </div>
+        <div class="pa-row">
+          <span class="axis-lbl">TX PA POWER</span>
+          <div class="btn-group">
+            <button class="btn btn-xs pa-btn" data-pa="0">MIN</button>
+            <button class="btn btn-xs pa-btn active" data-pa="1">LOW</button>
+            <button class="btn btn-xs pa-btn" data-pa="2">HIGH</button>
+            <button class="btn btn-xs pa-btn" data-pa="3">MAX</button>
+          </div>
+        </div>
+        <div class="rf-counters mono">
+          <div><span>TX PKTS</span><b id="cntTx">0</b></div>
+          <div><span>ACK TELEM</span><b id="cntAck">0</b></div>
+          <div><span>FC RX OK</span><b id="cntFcRx">0</b></div>
+          <div><span>FAILSAFES</span><b id="cntFs">0</b></div>
+        </div>
+        <div class="scan-row">
+          <button class="btn btn-xs btn-cyan" id="btnScan">2.4 GHz SCAN</button>
+          <button class="btn btn-xs" id="btnResetStats">RESET COUNTERS</button>
+          <span class="mono small" id="pingResult">PING: --</span>
+        </div>
+        <canvas id="scanCanvas" height="44"></canvas>
+      </div>
+
+      <!-- Power & Propulsion / Airframe Health -->
+      <div class="panel panel-power">
+        <div class="panel-hdr">
+          <span class="panel-title">POWER MODULE &amp; AIRFRAME HEALTH</span>
+          <span class="mono small accent-emerald" id="uptimeVal">UP 0s</span>
+        </div>
+        <div class="pwr-grid">
+          <div class="pwr-card">
+            <span>BATTERY</span>
+            <strong class="mono accent-emerald" id="pwrVbat">0.00 V</strong>
+            <div class="pwr-bar"><div id="pwrBarFill" style="width: 78%"></div></div>
+          </div>
+          <div class="pwr-card">
+            <span>CURRENT</span>
+            <strong class="mono accent-cyan" id="pwrCur">0.00 A</strong>
+            <small class="mono" id="pwrWatts">0.0 W</small>
+          </div>
+          <div class="pwr-card">
+            <span>TEMP</span>
+            <strong class="mono" id="pwrTemp">0.0 °C</strong>
+            <small class="mono" id="pwrLoop">0 kHz</small>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Tactical Console -->
+      <div class="panel panel-log">
+        <div class="panel-hdr">
+          <span class="panel-title">MISSION TELEMETRY LOG</span>
+          <button class="btn btn-xs" id="btnClearLog">CLEAR</button>
+        </div>
+        <div class="log-box mono" id="logBox"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

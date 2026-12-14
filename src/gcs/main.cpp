@@ -340,10 +340,13 @@ static void printJsonTelemetry() {
     bool linked = (g_lastRxMs > 0) && ((millis() - g_lastRxMs) < FAILSAFE_TIMEOUT_MS);
     Serial.printf(
         "{\"role\":\"GCS\",\"radio_ok\":%u,\"linked\":%u,\"lqi\":%u,\"fc_lqi\":%u,"
-        "\"rtt_us\":%lu,\"tx\":%lu,\"ack\":%lu,\"crc_err\":%lu,\"ch\":%u,\"pa\":\"%s\","
+        "\"rtt_us\":%lu,\"tx\":%lu,\"hw_ack\":%lu,\"ack\":%lu,\"crc_err\":%lu,\"ch\":%u,\"pa\":\"%s\","
         "\"cmd\":{\"r\":%d,\"p\":%d,\"y\":%d,\"t\":%u,\"f\":%u,\"mode\":\"%s\",\"arm\":%u},"
-        "\"fc\":{\"mode\":\"%s\",\"armed\":%u,\"fs\":%u,\"roll\":%.2f,\"pitch\":%.2f,\"yaw\":%.2f,"
-        "\"ias\":%.2f,\"alt\":%.2f,\"vbat\":%.2f,\"loop_hz\":%u,\"ack_seq\":%u,"
+        "\"fc\":{\"mode\":\"%s\",\"armed\":%u,\"fs\":%u,\"sim\":%u,\"roll\":%.2f,\"pitch\":%.2f,\"yaw\":%.2f,"
+        "\"ias\":%.2f,\"alt\":%.2f,\"vbat\":%.2f,\"cur\":%.2f,\"vario\":%.2f,\"temp\":%.2f,"
+        "\"lat\":%.7f,\"lon\":%.7f,\"gs\":%.2f,\"sats\":%u,\"fix\":%u,"
+        "\"rx_ok\":%u,\"rx_err\":%u,\"fs_cnt\":%u,\"fc_pa\":\"%s\",\"uptime\":%u,"
+        "\"loop_hz\":%u,\"ack_seq\":%u,"
         "\"app_r\":%d,\"app_p\":%d,\"app_y\":%d,\"app_t\":%u,\"app_f\":%u,\"ping_echo\":%d}}\n",
         g_radioOk ? 1 : 0,
         linked ? 1 : 0,
@@ -351,6 +354,7 @@ static void printJsonTelemetry() {
         g_hasFlight ? g_telemFlight.rx_lqi : 0,
         static_cast<unsigned long>(g_avgRttUs),
         static_cast<unsigned long>(g_txTotal),
+        static_cast<unsigned long>(g_ackHwOk),
         static_cast<unsigned long>(g_ackTelemOk),
         static_cast<unsigned long>(g_ackCrcErr),
         g_rfChannel,
@@ -360,12 +364,26 @@ static void printJsonTelemetry() {
         g_hasFlight ? flightModeName(g_telemFlight.flight_mode) : "NONE",
         (g_hasFlight && (g_telemFlight.status_flags & ST_ARMED)) ? 1 : 0,
         (g_hasFlight && (g_telemFlight.status_flags & ST_FAILSAFE)) ? 1 : 0,
+        (g_hasFlight && (g_telemFlight.status_flags & ST_SIM_SENSORS)) ? 1 : 0,
         g_hasFlight ? (g_telemFlight.roll_cdeg / 100.0f) : 0.0f,
         g_hasFlight ? (g_telemFlight.pitch_cdeg / 100.0f) : 0.0f,
         g_hasFlight ? (g_telemFlight.yaw_cdeg / 100.0f) : 0.0f,
         g_hasFlight ? (g_telemFlight.airspeed_cms / 100.0f) : 0.0f,
         g_hasFlight ? (g_telemFlight.altitude_cm / 100.0f) : 0.0f,
         g_hasFlight ? (g_telemFlight.vbat_mv / 1000.0f) : 0.0f,
+        g_hasFlight ? (g_telemFlight.current_ca / 100.0f) : 0.0f,
+        g_hasNav ? (g_telemNav.vario_cms / 100.0f) : 0.0f,
+        g_hasNav ? (g_telemNav.temp_cdeg / 100.0f) : 0.0f,
+        g_hasNav ? (g_telemNav.lat_e7 / 1e7) : 37.9838100,
+        g_hasNav ? (g_telemNav.lon_e7 / 1e7) : 23.7275390,
+        g_hasNav ? (g_telemNav.groundspeed_cms / 100.0f) : 0.0f,
+        g_hasNav ? g_telemNav.gps_sats : 0,
+        g_hasNav ? g_telemNav.gps_fix : 0,
+        g_hasNav ? g_telemNav.rx_ok_count : 0,
+        g_hasNav ? g_telemNav.rx_err_count : 0,
+        g_hasNav ? g_telemNav.failsafe_count : 0,
+        g_hasNav ? paLevelName(g_telemNav.pa_level) : "LOW",
+        g_hasFlight ? g_telemFlight.uptime_s : 0,
         g_hasFlight ? g_telemFlight.loop_hz : 0,
         g_lastAckSeq,
         g_hasAct ? g_telemAct.applied_roll : 0,
@@ -632,8 +650,10 @@ static void handleSerialCommand(char* line) {
             if (n >= 6) g_cmd.aux1 = clampS1000(a1);
             if (n >= 7) g_cmd.aux2 = clampS1000(a2);
             g_cmd.req_act  = true;
-            Serial.printf("[GCS] SET R=%d P=%d Y=%d T=%u F=%u\n",
-                          g_cmd.roll, g_cmd.pitch, g_cmd.yaw, g_cmd.throttle, g_cmd.flaps);
+            if (!g_jsonStream) {
+                Serial.printf("[GCS] SET R=%d P=%d Y=%d T=%u F=%u\n",
+                              g_cmd.roll, g_cmd.pitch, g_cmd.yaw, g_cmd.throttle, g_cmd.flaps);
+            }
         } else {
             Serial.println(F("[GCS] Usage: SET <roll> <pitch> <yaw> <throttle> <flaps> [aux1] [aux2]"));
         }
@@ -747,8 +767,8 @@ void loop() {
         }
     }
 
-    // Periodic telemetry output
-    if (g_jsonStream && (now - g_lastLogMs >= 200)) {
+    // Periodic telemetry output (20 Hz JSON for smooth 3D HUD/PFD, 1 Hz human CLI)
+    if (g_jsonStream && (now - g_lastLogMs >= 50)) {
         g_lastLogMs = now;
         printJsonTelemetry();
     } else if (g_humanStream && (now - g_lastLogMs >= 1000)) {
