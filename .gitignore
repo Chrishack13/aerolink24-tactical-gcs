@@ -1,0 +1,19 @@
+# PlatformIO build & library cache
+.pio/
+.pioenvs/
+.piolibdeps/
+.clang_complete
+.gcc-flags.json
+
+# VS Code / IDE local settings
+.vscode/
+*.code-workspace
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+
+# OS files
+.DS_Store
+Thumbs.db
